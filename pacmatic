@@ -1,0 +1,210 @@
+#! /bin/bash
+# pacmatic: print unread Arch news, run pacman, then offer to merge pacnews.
+# State is the newest seen guid in $XDG_STATE_HOME/pacmatic/seen (default
+# ~/.local/state/pacmatic/seen). News is only fetched before an upgrade.
+
+set -u
+
+feed="${PACMATIC_FEED:-https://archlinux.org/feeds/news/}"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/pacmatic"
+seen_file="$state_dir/seen"
+pacman_program="${PACMATIC_PACMAN:-pacman}"
+pacdiff_program="${PACMATIC_PACDIFF:-pacdiff}"
+
+usage() {
+    cat <<EOF
+Usage: pacmatic <pacman-operation> [packages...]
+
+Before -Syu (and the usual spellings of it), prints Arch news posts you have
+not seen yet and waits for confirmation. After pacman exits, offers to merge
+any .pacnew, .pacsave or .pacorig files with pacdiff.
+
+Environment:
+  PACMATIC_FEED     news feed (default: $feed)
+  PACMATIC_PACMAN   pacman command (default: pacman)
+  PACMATIC_PACDIFF  pacdiff command (default: pacdiff)
+  DIFFPROG          passed through to pacdiff
+EOF
+}
+
+is_upgrade() {
+    case "$1" in
+        -Syu|-Suy|-Su|-Syyu|-Syuy|-Suyy) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# guid<TAB>title<TAB>link<TAB>html, oldest first. Only the fields we print,
+# so a title containing a newline cannot break the record apart.
+fetch_news() {
+    local xml
+    if ! xml=$(curl --fail --silent --show-error --location \
+                     --connect-timeout 10 --max-time 30 \
+                     --proto '=https' --tlsv1.2 \
+                     -A "pacmatic" "$feed"); then
+        echo "pacmatic: could not fetch news from $feed" >&2
+        return 1
+    fi
+    # The script is an argument, so the pipe stays the feed.
+    printf '%s' "$xml" | python3 -c "$(cat <<'PY'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.fromstring(sys.stdin.read())
+except ET.ParseError as exc:
+    sys.stderr.write("pacmatic: news feed is not valid XML: %s\n" % exc)
+    sys.exit(1)
+items = root.findall("./channel/item")
+if not items:
+    sys.stderr.write("pacmatic: news feed has no items\n")
+    sys.exit(1)
+def field(node, name):
+    text = node.findtext(name) or ""
+    return " ".join(text.split())
+for node in reversed(items):
+    guid = field(node, "guid") or field(node, "link")
+    if not guid:
+        continue
+    # One record per line. Tags, not the feed's own whitespace, carry the layout.
+    sys.stdout.write("\t".join([
+        guid, field(node, "title"), field(node, "link"),
+        field(node, "description"),
+    ]) + "\n")
+PY
+)"
+}
+
+render() {
+    if command -v html2text >/dev/null 2>&1; then
+        # python-html2text. -b 0 is "do not wrap"; older flags are not accepted.
+        html2text --protect-links --ignore-images --body-width 0 /dev/stdin
+    else
+        python3 -c "$(cat <<'PY'
+import html, re, sys
+text = html.unescape(sys.stdin.read())
+text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+text = re.sub(r"(?i)</p>", "\n\n", text)
+text = re.sub(r'(?is)<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>', r"\2 (\1)", text)
+text = re.sub(r"(?s)<[^>]+>", "", text)
+print(re.sub(r"\n{3,}", "\n\n", text).strip())
+PY
+)"
+    fi
+}
+
+# $2 is the answer assumed when no terminal is available: yes or no.
+# Read the terminal, not stdin: callers feed data to the function on stdin.
+confirm() {
+    local prompt=$1 assume=${2:-yes} reply
+    if [ ! -r /dev/tty ]; then
+        [ "$assume" = yes ]
+        return
+    fi
+    read -r -p "$prompt" reply </dev/tty
+    case "$reply" in
+        ""|y|Y) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+show_news() {
+    local rows guid title link body seen="" started=1 printed=0
+    if ! rows=$(fetch_news); then
+        echo "pacmatic: could not read the news feed." >&2
+        [ "${PACMATIC_ASSUME_YES:-0}" = 1 ] && return 0
+        confirm "News unavailable. Continue the upgrade anyway? [y/N] " no
+        return
+    fi
+    [ -f "$seen_file" ] && IFS= read -r seen < "$seen_file"
+    # Rows are oldest first. Skip up to and including the last guid shown.
+    # A guid no longer in the feed means the whole window is unread.
+    [ -n "$seen" ] && printf '%s\n' "$rows" | cut -f1 | grep -Fxq -- "$seen" && started=0
+
+    while IFS=$'\t' read -r guid title link body; do
+        [ -n "$guid" ] || continue
+        if [ "$started" -eq 0 ]; then
+            [ "$guid" = "$seen" ] && started=1
+            continue
+        fi
+        printed=1
+        printf '\n== %s\n%s\n\n' "$title" "$link"
+        printf '%s\n' "$body" | render
+        printf '\n'
+    done <<< "$rows"
+
+    if [ "$printed" -eq 0 ]; then
+        echo "No unread Arch news."
+        return 0
+    fi
+    echo
+    confirm "Continue the upgrade? [Y/n] " yes
+}
+
+newest_guid() {
+    local guid="" line
+    while IFS=$'\t' read -r line _; do
+        [ -n "$line" ] && guid=$line
+    done
+    printf '%s\n' "$guid"
+}
+
+mark_seen() {
+    local rows guid
+    rows=$(fetch_news) || return 0
+    guid=$(printf '%s\n' "$rows" | newest_guid)
+    [ -n "$guid" ] || return 0
+    mkdir -p "$state_dir"
+    printf '%s\n' "$guid" > "$seen_file"
+}
+
+list_pacfiles() {
+    if command -v "$pacdiff_program" >/dev/null 2>&1; then
+        "$pacdiff_program" --output --nocolor 2>/dev/null
+    else
+        find /etc \( -name '*.pacnew' -o -name '*.pacsave' -o -name '*.pacorig' \) \
+            2>/dev/null
+    fi
+}
+
+offer_pacdiff() {
+    local before after added
+    before=$(list_pacfiles | sed '/^$/d')
+    "$pacman_program" "$@"
+    local exit_code=$?
+    after=$(list_pacfiles | sed '/^$/d')
+    if [ -z "$after" ]; then
+        echo "No pacnew files to update."
+        return "$exit_code"
+    fi
+    added=$(comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after" | sort) | sed '/^$/d')
+    echo
+    echo "Pacnew files:"
+    printf '%s\n' "$after" | sed 's/^/  /'
+    if [ -n "$added" ]; then
+        echo "New this run:"
+        printf '%s\n' "$added" | sed 's/^/  /'
+    fi
+    # Pacdiff is the point of the wrapper, so a non-interactive caller still
+    # gets it. Set PACMATIC_NO_PACDIFF=1 to only print the list.
+    if [ "${PACMATIC_NO_PACDIFF:-0}" != 1 ] \
+            && confirm "Review them with $pacdiff_program now? [Y/n] " yes; then
+        "$pacdiff_program"
+    fi
+    return "$exit_code"
+}
+
+if [ $# -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    usage
+    exit 0
+fi
+
+if is_upgrade "$1"; then
+    show_news || exit 1
+fi
+
+offer_pacdiff "$@"
+exit_code=$?
+
+if is_upgrade "$1"; then
+    mark_seen
+fi
+exit "$exit_code"
