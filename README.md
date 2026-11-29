@@ -17,13 +17,6 @@ still `pacmatic`, and the package conflicts with the old `pacmatic` package.
 makepkg -si
 ```
 
-Or, without packaging:
-
-```sh
-install -Dm0755 pacmatic ~/.local/bin/pacmatic
-install -Dm0644 _pacmatic ~/.local/share/zsh/site-functions/_pacmatic
-```
-
 Dependencies: `pacman`, `bash`, `curl`, `python`, `pacman-contrib` (for
 `pacdiff`). `python-html2text` is optional and only changes how news is
 rendered.
@@ -48,7 +41,8 @@ News is fetched only for an upgrade (`-Syu`, `-Suy`, `-Su`, `-Syyu`, `-Syuy`,
 still reported afterwards. If the news feed cannot be fetched, the upgrade
 asks before continuing instead of failing open. The feed is always taken over
 HTTPS from `https://archlinux.org/feeds/news/` unless `PACMATIC_FEED` says
-otherwise.
+otherwise. Arch Linux ARM (`ID=archarm` in `/etc/os-release`) skips the news
+until it has a feed; pacnews are still handled.
 
 ## License
 

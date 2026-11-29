@@ -13,7 +13,7 @@ optdepends=('vim: default diff program for pacdiff'
 conflicts=('pacmatic')
 source=("pacmatic"
         "_pacmatic")
-sha256sums=('80b695b5993bed1920e09d07a3532f846d0b90f087c38aeb2cef6d1ee79643e8'
+sha256sums=('9b3d0afec6179f10f72c7b7cedfb431075e06cfff8598fe952b52737e1734426'
             'b2ea7ea7b0a45cd21c7631f6320cdafaac7bb4d8d3d32f2a6a9415bddedd0b40')
 
 package() {

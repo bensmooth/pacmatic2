@@ -34,6 +34,20 @@ is_upgrade() {
     esac
 }
 
+# Arch Linux ARM sets ID=archarm. Do not test the CPU: an aarch64 machine
+# running upstream Arch still wants the Arch news.
+on_arch_arm() {
+    local id=""
+    [ -r /etc/os-release ] || return 1
+    id=$(. /etc/os-release && printf '%s' "${ID:-}")
+    [ "$id" = archarm ]
+}
+
+# TODO: Arch Linux ARM has no news feed. Announcements are a phpBB forum
+# (https://archlinuxarm.org/forum/viewforum.php?f=11), and the usual feed URLs
+# 404. Skip the news there until a real feed exists, then use it as the
+# default for PACMATIC_FEED on archarm. Pacnew handling still runs.
+
 # guid<TAB>title<TAB>link<TAB>html, oldest first. Only the fields we print,
 # so a title containing a newline cannot break the record apart.
 fetch_news() {
@@ -197,14 +211,14 @@ if [ $# -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     exit 0
 fi
 
-if is_upgrade "$1"; then
+if is_upgrade "$1" && ! on_arch_arm; then
     show_news || exit 1
 fi
 
 offer_pacdiff "$@"
 exit_code=$?
 
-if is_upgrade "$1"; then
+if is_upgrade "$1" && ! on_arch_arm; then
     mark_seen
 fi
 exit "$exit_code"
